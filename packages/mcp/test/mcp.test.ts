@@ -244,3 +244,39 @@ describe("MCP server over Streamable HTTP", () => {
     ).toHaveLength(1);
   });
 });
+
+describe("MCP scopes", () => {
+  it("offers only read-only tools to a read key, and never creates projects for it", async () => {
+    const handler = createMcpHandler((ctx) =>
+      buildMcpServer(rt, { scopes: ctx.authInfo?.scopes ?? ["read"] }),
+    );
+    const reader = new Client({ name: "reader", version: "1.0.0" });
+    await reader.connect(
+      new StreamableHTTPClientTransport(new URL("http://mcp.test/api/mcp"), {
+        fetch: (input: string | URL | Request, init?: RequestInit) =>
+          handler.fetch(new Request(input, init), {
+            authInfo: { token: "", clientId: "key:r", scopes: ["read"] },
+          }),
+      }),
+    );
+    try {
+      const tools = (await reader.listTools()).tools;
+      const names = tools.map((t) => t.name);
+      expect(names).toContain("list_leads");
+      expect(names).toContain("lead_detail");
+      for (const w of ["send_dm", "start_job", "suppress", "rae_relay_capture", "run_store_tool"])
+        expect(names).not.toContain(w);
+      expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
+
+      const before = (await rt.scrapers.listProjects()).length;
+      const r = (await reader.callTool({
+        name: "list_leads",
+        arguments: { project: "no-such-project" },
+      })) as unknown as Result;
+      expect(r.isError).toBe(true);
+      expect((await rt.scrapers.listProjects()).length).toBe(before);
+    } finally {
+      await reader.close();
+    }
+  });
+});

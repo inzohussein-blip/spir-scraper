@@ -419,7 +419,7 @@ export const accounts = pgTable(
     platform: text("platform").notNull(),
     handle: text("handle").notNull(),
     url: text("url").notNull(),
-    /** bio_link (their own bio or link) | website (linked from their site) | manual (added by the owner) */
+    /** bio_link (their own bio or link) | website (linked from their site) | manual (added by the owner) | username_match (same username, confirmed) */
     source: text("source").notNull(),
     displayName: text("display_name"),
     bio: text("bio"),
@@ -438,6 +438,34 @@ export const accounts = pgTable(
 );
 
 export type Account = typeof accounts.$inferSelect;
+
+/**
+ * Accounts with the same username on other platforms (a Sherlock-style check).
+ * Same username is not the same person, so each stays a suggestion until the
+ * owner confirms it, except when the page links back to the lead's Instagram.
+ */
+export const accountCandidates = pgTable(
+  "account_candidates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => profiles.igUserId, { onDelete: "cascade" }),
+    platform: text("platform").notNull(),
+    handle: text("handle").notNull(),
+    url: text("url").notNull(),
+    displayName: text("display_name"),
+    bio: text("bio"),
+    /** links_back (the page links to the lead's Instagram) | name (same full name) | username */
+    evidence: text("evidence").notNull(),
+    /** possible | confirmed | rejected */
+    status: text("status").notNull().default("possible"),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("account_candidates_uq").on(t.profileId, t.platform, t.handle)],
+);
+
+export type AccountCandidate = typeof accountCandidates.$inferSelect;
 
 /** Businesses found on Google Maps for a project (shops, offices, training centers...). */
 export const places = pgTable(

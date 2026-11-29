@@ -71,6 +71,7 @@ describe("migrations", () => {
        where relnamespace = 'public'::regnamespace and relkind = 'r' order by relname`,
     );
     expect(rows.map((r) => r.relname)).toEqual([
+      "account_candidates",
       "accounts",
       "api_keys",
       "audit_log",

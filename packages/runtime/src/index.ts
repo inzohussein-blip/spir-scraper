@@ -16,6 +16,7 @@ import {
   relayKeys,
   type Scorer,
   type Scrapers,
+  type UsernameProbe,
 } from "@scrapers/core";
 import { type AnyDb, createDb, databaseUrl, directDatabaseUrl } from "@scrapers/db";
 import {
@@ -35,6 +36,7 @@ import {
   providersFromEnv,
   readPage,
   toolsFromEnv,
+  usernameProbe,
 } from "@scrapers/providers";
 import { PgBoss } from "pg-boss";
 import { WebPushSink } from "./push.js";
@@ -108,6 +110,8 @@ export interface RuntimeOverrides {
   tools?: DataTools;
   /** Web page reader for watched competitor sites; defaults to the safe reader. */
   readPage?: (url: string) => Promise<{ title: string | null; text: string }>;
+  /** Same-username check on other platforms; defaults to the Sherlock-style reader (USERNAME_PROBE=off disables it). */
+  usernameProbe?: UsernameProbe;
   /** The owner's own account; defaults to the Graph API when IG_BUSINESS_ACCOUNT_ID and IG_GRAPH_TOKEN are set. */
   own?: OwnAccount;
   /** Who an account follows; defaults to the Apify provider when APIFY_TOKEN is set. */
@@ -220,6 +224,11 @@ export async function createRuntime(
     onReadyToExport: (jobId) => autoExport(jobId),
     connectors: o.connectors ?? connectorsFromEnv(env),
     readPage: o.readPage ?? ((url) => readPage(url)),
+    ...(o.usernameProbe
+      ? { usernameProbe: o.usernameProbe }
+      : env.USERNAME_PROBE === "off"
+        ? {}
+        : { usernameProbe: usernameProbe() }),
     ...(o.own
       ? { own: o.own }
       : env.IG_BUSINESS_ACCOUNT_ID && env.IG_GRAPH_TOKEN

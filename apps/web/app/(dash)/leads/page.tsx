@@ -3,6 +3,7 @@ import Link from "next/link";
 import {
   addMonitor,
   bulkLeads,
+  findSameUsernameForProject,
   linkProjectAccounts,
   removeMonitor,
   suppress,
@@ -629,6 +630,13 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
           description="يبحث في بايو وروابط كل عملاء المشروع عن حساباتهم في تيك توك ويوتيوب وتلكرام وX ومواقعهم، ويربطها بهم. الجدد يُربطون تلقائياً."
         >
           <ActionForm action={linkProjectAccounts} submit="اربط حسابات العملاء الحاليين">
+            <input type="hidden" name="project" value={projectId} />
+          </ActionForm>
+          <p className="mt-4 mb-2 text-xs text-muted">
+            أو ابحث عن أفضل 20 عميلاً (أعلى درجة) بنفس اسم المستخدم في تلكرام وتيك توك ويوتيوب وثريدز
+            وسناب. النتائج اقتراحات تؤكدها من صفحة كل عميل.
+          </p>
+          <ActionForm action={findSameUsernameForProject} submit="ابحث بنفس الاسم لأفضل العملاء">
             <input type="hidden" name="project" value={projectId} />
           </ActionForm>
         </Card>

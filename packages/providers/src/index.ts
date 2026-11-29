@@ -19,6 +19,7 @@ export * from "./own-account.js";
 export * from "./web/html.js";
 export * from "./web/safe-fetch.js";
 export * from "./web/site.js";
+export * from "./web/username-probe.js";
 export * from "./worker.js";
 
 /**

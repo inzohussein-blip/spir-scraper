@@ -6,7 +6,7 @@ import { verify } from "./tokens";
 /** Accepts an API key (sk_...) or an OAuth access token issued by /api/oauth/token. */
 export async function authorizeMcp(
   req: Request,
-): Promise<{ ok: true; scopes: string[] } | { ok: false; response: Response }> {
+): Promise<{ ok: true; who: string; scopes: string[] } | { ok: false; response: Response }> {
   const header = req.headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   const rt = await getRuntime();
@@ -31,7 +31,7 @@ export async function authorizeMcp(
         ),
       };
     }
-    return { ok: true, scopes: who.scopes };
+    return { ok: true, who: who.id, scopes: who.scopes };
   }
   const origin = appOrigin(req);
   return {

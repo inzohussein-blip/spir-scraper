@@ -19,6 +19,7 @@ import {
   type Provider,
   type ProviderId,
   type RawProfile,
+  type UsernameProbe,
 } from "../src/types.js";
 
 const migrationsFolder = fileURLToPath(new URL("../../db/drizzle", import.meta.url));
@@ -34,6 +35,7 @@ export async function setup(
     own?: OwnAccount;
     tools?: DataTools;
     relay?: { secret: string; publish(message: string): Promise<void> };
+    usernameProbe?: UsernameProbe;
   } = {},
 ) {
   const pg = new PGlite({ extensions: { pg_trgm } });
@@ -63,6 +65,7 @@ export async function setup(
     ...(opts.own ? { own: opts.own } : {}),
     ...(opts.tools ? { tools: opts.tools } : {}),
     ...(opts.relay ? { relay: opts.relay } : {}),
+    ...(opts.usernameProbe ? { usernameProbe: opts.usernameProbe } : {}),
   });
   await scrapers.init();
   return {

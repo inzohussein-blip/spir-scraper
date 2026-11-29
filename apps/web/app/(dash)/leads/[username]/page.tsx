@@ -1,6 +1,14 @@
 import { LANGUAGE_LABELS, PLATFORM_LABELS, type Platform } from "@scrapers/core";
 import Link from "next/link";
-import { addAccount, addLeadNote, refreshAccount, removeAccount, saveDeal } from "@/app/actions";
+import {
+  addAccount,
+  addLeadNote,
+  answerCandidate,
+  findSameUsername,
+  refreshAccount,
+  removeAccount,
+  saveDeal,
+} from "@/app/actions";
 import { ActionForm } from "@/components/action-form";
 import { FollowUpInput } from "@/components/follow-up";
 import { StatusSelect } from "@/components/status-select";
@@ -36,6 +44,10 @@ export default async function LeadPage({
   const { lead: r, bio, events } = detail;
   const similar = await rt.scrapers.similarLeads(projectId, r.username, 8);
   const connected = new Set(rt.scrapers.connectedPlatforms());
+  const probeOn = rt.scrapers.usernameProbeEnabled();
+  const candidates = probeOn ? await rt.scrapers.sameUsernameCandidates(r.username) : [];
+  const possible = candidates.filter((c) => c.status === "possible");
+  const lastProbe = candidates[0]?.checkedAt;
   const COUNT_LABEL: Record<string, string> = { youtube: "مشترك", telegram: "عضو" };
   const wa = waLink(r.phone, r.phoneConfirmed, fillTemplate(project.messageTemplate, r));
 
@@ -208,6 +220,62 @@ export default async function LeadPage({
               aria-label="رابط حساب على منصة أخرى"
             />
           </ActionForm>
+          {probeOn && (
+            <div className="mt-4 border-t border-line pt-4">
+              <h3 className="text-sm font-semibold">حسابات محتملة بنفس الاسم</h3>
+              <p className="mb-2 text-xs text-muted">
+                يبحث عن @{r.username} في تلكرام وتيك توك ويوتيوب وثريدز وسناب. نفس الاسم لا يعني نفس
+                الشخص: الحساب الذي يشير لإنستقرامه يُربط وحده، والباقي ينتظر تأكيدك.
+                {lastProbe && ` آخر بحث: ${lastProbe.toLocaleDateString("ar")}.`}
+              </p>
+              {possible.length > 0 && (
+                <ul className="mb-3 divide-y divide-line text-sm">
+                  {possible.map((c) => (
+                    <li key={c.id} className="flex flex-wrap items-center gap-2 py-2">
+                      <Badge tone="plain" dot={false}>
+                        {PLATFORM_LABELS[c.platform as Platform] ?? c.platform}
+                      </Badge>
+                      <a
+                        href={c.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="ltr text-accent hover:underline"
+                      >
+                        {c.handle}
+                      </a>
+                      <Badge tone={c.evidence === "name" ? "ok" : "warn"} dot={false}>
+                        {c.evidence === "name" ? "نفس الاسم الكامل" : "نفس اسم المستخدم فقط"}
+                      </Badge>
+                      {c.displayName && (
+                        <span className="truncate text-xs text-muted">{c.displayName}</span>
+                      )}
+                      <span className="ms-auto flex gap-1">
+                        <form action={answerCandidate.bind(null, c.id, "confirm", r.username)}>
+                          <button
+                            type="submit"
+                            className="rounded px-2 py-0.5 text-xs text-ok hover:bg-ok-soft"
+                          >
+                            تأكيد
+                          </button>
+                        </form>
+                        <form action={answerCandidate.bind(null, c.id, "reject", r.username)}>
+                          <button
+                            type="submit"
+                            className="rounded px-2 py-0.5 text-xs text-muted hover:bg-bad-soft hover:text-bad"
+                          >
+                            ليس هو
+                          </button>
+                        </form>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <ActionForm action={findSameUsername} submit="ابحث بنفس الاسم">
+                <input type="hidden" name="username" value={r.username} />
+              </ActionForm>
+            </div>
+          )}
         </Card>
 
         <Card title="السجل والملاحظات" icon="activity">
