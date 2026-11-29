@@ -206,6 +206,24 @@ def test_relay_seal_is_authenticated(tmp_path, monkeypatch):
     assert mod.open_relay(keys, mod._b64(bytes(raw))) is None  # altered
 
 
+def test_relay_switches_itself_off_after_its_hours(tmp_path, monkeypatch):
+    mod = load(tmp_path, monkeypatch)
+    secret = "h" * 32
+    bridge = mod.Bridge(mod.Rae(FAKE))
+    relay = mod.Relay(bridge, secret, "http://127.0.0.1:9", ntfy="http://127.0.0.1:9", hours=1)
+    assert relay.state["until"] and not relay.expired()
+    forever = mod.Relay(bridge, secret, "http://127.0.0.1:9", hours=0)
+    assert forever.state["until"] is None and not forever.expired()
+
+    relay.until = time.time() - 1
+    sealed = mod.seal_relay(
+        mod.relay_keys(secret), {"v": 1, "id": "x", "at": time.time() * 1000, "kind": "run"}
+    )
+    relay.handle(sealed)  # ignored: nothing remembered, nothing run
+    assert relay.seen == [] and relay.state["enabled"] is False
+    relay.listen()  # returns at once instead of waiting on ntfy
+
+
 def test_relay_runs_a_request_and_reports_twice(tmp_path, monkeypatch):
     from http.server import BaseHTTPRequestHandler
 

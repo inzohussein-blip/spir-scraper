@@ -260,11 +260,16 @@ describe("shared stores, weekly summary and health", () => {
       expect(await t.scrapers.claimOnce("code:1", 60_000)).toBe(false);
       await t.scrapers.setValue("v", { a: 1 }, 60_000);
       expect(await t.scrapers.getValue("v")).toEqual({ a: 1 });
+      // Bare strings that look like numbers stay strings (random hex ids do).
+      for (const id of ["214348277e63", "0123", "1e5", "abc"]) {
+        await t.scrapers.setValue(`s:${id}`, id, 60_000);
+        expect(await t.scrapers.getValue(`s:${id}`)).toBe(id);
+      }
       await t.scrapers.setValue("old", 1, -1);
       expect(await t.scrapers.getValue("old")).toBeNull();
       await t.scrapers.handlers.retention();
       expect((await t.pg.query("select count(*)::int as n from ephemeral")).rows).toEqual([
-        { n: 2 },
+        { n: 6 },
       ]);
     } finally {
       await t.close();

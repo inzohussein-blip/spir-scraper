@@ -223,6 +223,8 @@ try {
     r.headers.get("location") ?? "",
     /broker\.example\/register\?affid=1&sub=e2epartner/,
   );
+  // A repeat visit still redirects (it is counted once per day).
+  assert.equal((await fetch(`${B}/r/e2epartner`, { redirect: "manual" })).status, 302);
   await page.goto(`${B}/partners`);
   await page.waitForSelector("text=وكيل التجربة");
   step("broker postback, CSV report, partner and tracking link");

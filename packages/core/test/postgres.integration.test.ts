@@ -126,6 +126,8 @@ describe.skipIf(!url)("on real Postgres", () => {
     expect(await scrapers.hitCounter("pg", 60_000)).toBe(2);
     expect(await scrapers.claimOnce("pg-claim", 60_000)).toBe(true);
     expect(await scrapers.claimOnce("pg-claim", 60_000)).toBe(false);
+    await scrapers.setValue("pg-id", "214348277e63", 60_000);
+    expect(await scrapers.getValue("pg-id")).toBe("214348277e63");
     await scrapers.setValue("pg-value", { ok: true }, 60_000);
     expect(await scrapers.getValue("pg-value")).toEqual({ ok: true });
     expect(await scrapers.weeklySummary(new Date("2026-11-20T12:00:00Z"))).toContain("عملاء جدد");
