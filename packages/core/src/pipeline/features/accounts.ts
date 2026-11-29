@@ -1,13 +1,55 @@
-import { accounts, leads, people, profiles } from "@scrapers/db";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { accountCandidates, accounts, leads, people, profiles } from "@scrapers/db";
+import { and, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { linkedAccounts, parseAccountUrl } from "../../extract/index.js";
 import type { Core } from "../core.js";
 
 import type { CoreSelf } from "./context.js";
 
 /** A lead's accounts on other platforms. */
-export function accountsMethods(core: Core, _api: () => CoreSelf) {
+export function accountsMethods(core: Core, api: () => CoreSelf) {
   const { db, connectors, linkAccounts, refreshAccount } = core;
+  const probe = core.deps.usernameProbe;
+
+  /** Lower case letters and digits only, for comparing display names. */
+  const norm = (s: string | null | undefined) =>
+    (s ?? "")
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[^\p{L}\p{N}]+/gu, "");
+
+  async function personFor(igUserId: string, personId: string | null) {
+    if (personId) return personId;
+    const [person] = await db.insert(people).values({}).returning({ id: people.id });
+    if (!person) return null;
+    await db.update(profiles).set({ personId: person.id }).where(eq(profiles.igUserId, igUserId));
+    return person.id;
+  }
+
+  /** Links a candidate to the lead's person; false when the account belongs to someone else. */
+  async function linkCandidate(c: {
+    profileId: string;
+    platform: string;
+    handle: string;
+    url: string;
+  }): Promise<boolean> {
+    const [p] = await db
+      .select({ personId: profiles.personId })
+      .from(profiles)
+      .where(eq(profiles.igUserId, c.profileId));
+    if (!p) return false;
+    const personId = await personFor(c.profileId, p.personId);
+    if (!personId) return false;
+    const ref = parseAccountUrl(c.url);
+    if (!ref || ref.platform === "instagram") return false;
+    const [existing] = await db
+      .select({ personId: accounts.personId })
+      .from(accounts)
+      .where(and(eq(accounts.platform, ref.platform), eq(accounts.handle, ref.handle)));
+    if (existing) return existing.personId === personId;
+    const added = await linkAccounts(personId, [ref], "username_match");
+    for (const a of added) if (connectors.has(a.platform)) await refreshAccount(a.id);
+    return true;
+  }
 
   return {
     /** A lead's person's accounts on other platforms. */
@@ -72,6 +114,223 @@ export function accountsMethods(core: Core, _api: () => CoreSelf) {
         .limit(limit);
       for (const a of pending) await refreshAccount(a.id);
       return pending.length;
+    },
+
+    /** Whether the same-username check is available (it needs the web reader). */
+    usernameProbeEnabled() {
+      return !!probe;
+    },
+
+    /**
+     * Looks for the lead's Instagram username on other platforms (Telegram,
+     * TikTok, YouTube, Threads, Snapchat). A page that links back to the lead's
+     * Instagram is linked at once; the rest wait for the owner as suggestions.
+     * A lead is checked at most once in 30 days unless `force`.
+     */
+    async findSameUsername(username: string, opts: { force?: boolean; now?: Date } = {}) {
+      if (!probe) return { ok: false as const, reason: "disabled" as const };
+      const u = username.replace(/^@/, "").toLowerCase();
+      const [p] = await db
+        .select({
+          igUserId: profiles.igUserId,
+          fullName: profiles.fullName,
+        })
+        .from(profiles)
+        .where(eq(profiles.username, u));
+      if (!p) return { ok: false as const, reason: "no_lead" as const };
+      const now = opts.now ?? new Date();
+      if (!opts.force) {
+        const [recent] = await db
+          .select({ id: accountCandidates.id })
+          .from(accountCandidates)
+          .where(
+            and(
+              eq(accountCandidates.profileId, p.igUserId),
+              gte(accountCandidates.checkedAt, new Date(now.getTime() - 30 * 86_400_000)),
+            ),
+          )
+          .limit(1);
+        if (recent)
+          return {
+            ok: true as const,
+            checked: false,
+            candidates: await this.sameUsernameCandidates(u),
+          };
+      }
+      const hits = await probe(u, { instagram: u });
+      let linked = 0;
+      for (const h of hits) {
+        if (h.state !== "found") continue;
+        const sameName =
+          !!p.fullName &&
+          norm(p.fullName).length >= 4 &&
+          norm(h.displayName).includes(norm(p.fullName));
+        const evidence = h.linksBack ? "links_back" : sameName ? "name" : "username";
+        const [prev] = await db
+          .select({ status: accountCandidates.status })
+          .from(accountCandidates)
+          .where(
+            and(
+              eq(accountCandidates.profileId, p.igUserId),
+              eq(accountCandidates.platform, h.platform),
+              eq(accountCandidates.handle, h.handle),
+            ),
+          );
+        // The owner's answer stands; a page that links back confirms itself.
+        let status = prev?.status ?? "possible";
+        if (status === "possible" && evidence === "links_back") {
+          if (await linkCandidate({ profileId: p.igUserId, ...h })) {
+            status = "confirmed";
+            linked++;
+          }
+        }
+        await db
+          .insert(accountCandidates)
+          .values({
+            profileId: p.igUserId,
+            platform: h.platform,
+            handle: h.handle,
+            url: h.url,
+            displayName: h.displayName ?? null,
+            bio: h.bio ?? null,
+            evidence,
+            status,
+            checkedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [
+              accountCandidates.profileId,
+              accountCandidates.platform,
+              accountCandidates.handle,
+            ],
+            set: {
+              url: h.url,
+              displayName: h.displayName ?? null,
+              bio: h.bio ?? null,
+              evidence,
+              status,
+              checkedAt: now,
+            },
+          });
+      }
+      if (!hits.some((h) => h.state === "found")) {
+        // Remembers the check so the 30-day pause also covers leads with nothing found.
+        await db
+          .insert(accountCandidates)
+          .values({
+            profileId: p.igUserId,
+            platform: "none",
+            handle: u,
+            url: "",
+            evidence: "username",
+            status: "rejected",
+            checkedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [
+              accountCandidates.profileId,
+              accountCandidates.platform,
+              accountCandidates.handle,
+            ],
+            set: { checkedAt: now },
+          });
+      }
+      await api().audit({
+        actor: "owner",
+        action: "accounts.same_username",
+        detail: {
+          username: u,
+          found: hits.filter((h) => h.state === "found").length,
+          unknown: hits.filter((h) => h.state === "unknown").length,
+          linked,
+        },
+      });
+      return {
+        ok: true as const,
+        checked: true,
+        found: hits.filter((h) => h.state === "found").length,
+        unknown: hits.filter((h) => h.state === "unknown").map((h) => h.platform),
+        linked,
+        candidates: await this.sameUsernameCandidates(u),
+      };
+    },
+
+    /** The suggestions waiting for the owner, and the ones they answered. */
+    async sameUsernameCandidates(username: string) {
+      return db
+        .select({
+          id: accountCandidates.id,
+          platform: accountCandidates.platform,
+          handle: accountCandidates.handle,
+          url: accountCandidates.url,
+          displayName: accountCandidates.displayName,
+          bio: accountCandidates.bio,
+          evidence: accountCandidates.evidence,
+          status: accountCandidates.status,
+          checkedAt: accountCandidates.checkedAt,
+        })
+        .from(accountCandidates)
+        .innerJoin(profiles, eq(profiles.igUserId, accountCandidates.profileId))
+        .where(
+          and(
+            eq(profiles.username, username.replace(/^@/, "").toLowerCase()),
+            sql`${accountCandidates.platform} <> 'none'`,
+          ),
+        )
+        .orderBy(desc(accountCandidates.checkedAt), accountCandidates.platform);
+    },
+
+    /** The owner's answer to a suggestion: confirm links the account to the lead. */
+    async answerCandidate(id: string, answer: "confirm" | "reject") {
+      const [c] = await db.select().from(accountCandidates).where(eq(accountCandidates.id, id));
+      if (!c) return { ok: false as const, reason: "not_found" as const };
+      if (answer === "confirm" && !(await linkCandidate(c)))
+        return { ok: false as const, reason: "taken" as const };
+      await db
+        .update(accountCandidates)
+        .set({ status: answer === "confirm" ? "confirmed" : "rejected" })
+        .where(eq(accountCandidates.id, id));
+      await api().audit({
+        actor: "owner",
+        action: `accounts.candidate.${answer}`,
+        detail: { platform: c.platform, handle: c.handle },
+      });
+      return { ok: true as const };
+    },
+
+    /**
+     * Runs the same-username check for a project's best leads (highest AI
+     * score first) that were not checked in 30 days. Owner-started, small batches.
+     */
+    async findSameUsernameForProject(
+      projectId: string,
+      opts: { limit?: number; minScore?: number } = {},
+    ) {
+      if (!probe) return { ok: false as const, reason: "disabled" as const };
+      const since = new Date(Date.now() - 30 * 86_400_000);
+      const rows = await db
+        .select({ username: profiles.username })
+        .from(leads)
+        .innerJoin(profiles, eq(profiles.igUserId, leads.profileId))
+        .where(
+          and(
+            eq(leads.projectId, projectId),
+            or(isNull(leads.aiScore), gte(leads.aiScore, opts.minScore ?? 60)),
+            sql`not exists (select 1 from ${accountCandidates} c where c.profile_id = ${profiles.igUserId} and c.checked_at >= ${since.toISOString()}::timestamptz)`,
+          ),
+        )
+        .orderBy(sql`${leads.aiScore} desc nulls last`)
+        .limit(Math.min(opts.limit ?? 20, 50));
+      let found = 0;
+      let linked = 0;
+      for (const r of rows) {
+        const res = await this.findSameUsername(r.username);
+        if (res.ok && res.checked) {
+          found += res.found ?? 0;
+          linked += res.linked ?? 0;
+        }
+      }
+      return { ok: true as const, checked: rows.length, found, linked };
     },
 
     async removeAccount(id: string) {

@@ -61,6 +61,25 @@ export interface Connector {
   getAccount(handle: string): Promise<RemoteAccount>;
 }
 
+/** What a username check on one platform found (Sherlock-style, no login). */
+export interface UsernameHit {
+  platform: string;
+  handle: string;
+  url: string;
+  /** unknown: blocked, rate limited or an unexpected answer; never counted as either. */
+  state: "found" | "absent" | "unknown";
+  displayName?: string | null;
+  bio?: string | null;
+  /** The page links back to the lead's Instagram account: strong evidence it is theirs. */
+  linksBack?: boolean;
+}
+
+/** Checks whether the same username exists on other platforms. */
+export type UsernameProbe = (
+  username: string,
+  opts?: { instagram?: string },
+) => Promise<UsernameHit[]>;
+
 /** A business from Google Maps as a provider returns it. */
 export interface RawPlace {
   placeId: string;

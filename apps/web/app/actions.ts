@@ -591,6 +591,48 @@ export async function removeAccount(id: string, username: string) {
   revalidatePath(`/leads/${username}`);
 }
 
+/** Looks for the lead's username on other platforms (suggestions the owner confirms). */
+export async function findSameUsername(_: ActionState, form: FormData): Promise<ActionState> {
+  await requireSession();
+  const username = str(form, "username");
+  const r = await (await getRuntime()).scrapers.findSameUsername(username, { force: true });
+  if (!r.ok)
+    return {
+      error:
+        r.reason === "disabled" ? "البحث بنفس الاسم مطفأ (USERNAME_PROBE=off)" : "العميل غير موجود",
+    };
+  revalidatePath(`/leads/${username}`);
+  const parts = [
+    r.found ? `وُجد على ${r.found} منصة` : "لم يوجد الاسم على المنصات الأخرى",
+    r.linked ? `رُبط ${r.linked} تلقائياً لأنها تشير لحسابه على إنستقرام` : "",
+    r.unknown?.length ? `تعذّر فحص: ${r.unknown.join("، ")}` : "",
+  ];
+  return { message: parts.filter(Boolean).join(" · ") };
+}
+
+/** The owner's answer to a same-username suggestion. */
+export async function answerCandidate(id: string, answer: "confirm" | "reject", username: string) {
+  await requireSession();
+  await (await getRuntime()).scrapers.answerCandidate(id, answer);
+  revalidatePath(`/leads/${username}`);
+}
+
+/** Runs the same-username check for a project's best leads (20 at a time). */
+export async function findSameUsernameForProject(
+  _: ActionState,
+  form: FormData,
+): Promise<ActionState> {
+  await requireSession();
+  const r = await (await getRuntime()).scrapers.findSameUsernameForProject(str(form, "project"), {
+    limit: 20,
+  });
+  if (!r.ok) return { error: "البحث بنفس الاسم مطفأ (USERNAME_PROBE=off)" };
+  await audit("project.same_username", r);
+  return {
+    message: `فُحص ${r.checked} عميل · ${r.found} حساب محتمل · ${r.linked} رُبط تلقائياً`,
+  };
+}
+
 /** Finds other-platform accounts in the bios of a project's leads and reads some of them. */
 export async function linkProjectAccounts(_: ActionState, form: FormData): Promise<ActionState> {
   await requireSession();

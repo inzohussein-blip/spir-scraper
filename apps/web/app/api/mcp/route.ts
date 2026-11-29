@@ -10,9 +10,13 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const handler = createMcpHandler(
-  async () =>
+  async (ctx) =>
     buildMcpServer(await getRuntime(), {
       onJobStarted: () => scheduleDrain({ force: true, routeMaxSeconds: maxDuration }),
+      // A key made with the read scope only sees the read-only tools.
+      scopes: ctx.authInfo?.scopes ?? ["read"],
+      // Leave room in the route's 60 seconds for the reply.
+      budgetMs: 45_000,
     }),
   SERVERLESS_MCP_OPTIONS,
 );
@@ -21,7 +25,9 @@ async function handle(req: Request) {
   const auth = await authorizeMcp(req);
   if (!auth.ok) return auth.response;
   meter("mcp");
-  const res = await handler.fetch(req);
+  const res = await handler.fetch(req, {
+    authInfo: { token: "", clientId: auth.who, scopes: auth.scopes },
+  });
   // Keep queued jobs moving while Claude is polling get_job.
   scheduleDrain({ origin: new URL(req.url).origin, routeMaxSeconds: maxDuration });
   return res;

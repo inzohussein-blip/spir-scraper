@@ -15,13 +15,21 @@ export interface McpOptions {
   onJobStarted?: (jobId: string) => void;
   /** Hard cap on accounts per job requested over MCP. */
   maxLimit?: number;
+  /**
+   * What the caller may do: without "write" only read-only tools are offered
+   * (an API key made with the read scope). Defaults to read and write.
+   */
+  scopes?: readonly string[];
+  /** Longest a tool may work in one call (deep contact search); keep it under the host's request limit. */
+  budgetMs?: number;
 }
 
 const STATUSES = ["new", "contacted", "interested", "customer", "rejected"] as const;
 
 const COMPLIANCE =
   "Collects public Instagram data only. Contact details are kept for business, verified and influencer accounts. " +
-  "Unsolicited outreach about financial products may break regulator rules and broker terms; this server never sends messages.";
+  "Unsolicited outreach about financial products may break regulator rules and broker terms. The only tool that sends " +
+  "anything is send_dm, a reply inside a conversation the person started, and only with text the owner approved.";
 
 type ToolResult = {
   content: { type: "text"; text: string }[];
@@ -39,10 +47,11 @@ const fail = (message: string): ToolResult => ({
   isError: true,
 });
 
-async function projectIdFor(rt: Runtime, ref: string): Promise<string> {
+async function projectIdFor(rt: Runtime, ref: string, create = true): Promise<string> {
   const all = await rt.scrapers.listProjects();
   const p = all.find((x) => x.id === ref) ?? all.find((x) => x.name === ref);
   if (p) return p.id;
+  if (!create) throw new Error(`No project named ${ref}`);
   // Creating projects by name keeps Claude-driven work to one step.
   return (await rt.scrapers.createProject({ name: ref, owner: rt.owner })).id;
 }
@@ -55,6 +64,19 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     { capabilities: { tools: {}, resources: {}, prompts: {} }, instructions: COMPLIANCE },
   );
 
+  const canWrite = (opts.scopes ?? ["read", "write"]).includes("write");
+  const budgetMs = opts.budgetMs ?? 200_000;
+  // A read-only caller gets only the tools marked readOnlyHint, and never creates projects by name.
+  const register = server.registerTool.bind(server);
+  const tool = ((
+    name: string,
+    config: { annotations?: { readOnlyHint?: boolean } },
+    cb: unknown,
+  ) => {
+    if (canWrite || config.annotations?.readOnlyHint) register(name, config as never, cb as never);
+  }) as unknown as typeof server.registerTool;
+  const projectFor = (rt0: Runtime, ref: string) => projectIdFor(rt0, ref, canWrite);
+
   const guard =
     <A>(fn: (args: A) => Promise<ToolResult>) =>
     async (args: A): Promise<ToolResult> => {
@@ -65,7 +87,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       }
     };
 
-  server.registerTool(
+  tool(
     "start_job",
     {
       title: "Start a collection job",
@@ -103,7 +125,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       } else {
         return fail("Give either source or usernames");
       }
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const { job, estimatedCostUsd } = await rt.scrapers.startJob({
         projectId,
         source,
@@ -120,7 +142,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "get_job",
     {
       title: "Job status",
@@ -142,7 +164,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "cancel_job",
     {
       title: "Cancel a job",
@@ -155,7 +177,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "list_leads",
     {
       title: "List leads",
@@ -224,7 +246,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       annotations: { readOnlyHint: true },
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const page = await rt.scrapers.listLeadsPage({
         projectId,
         ...(a.job_id ? { jobId: a.job_id } : {}),
@@ -251,7 +273,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "get_profile",
     {
       title: "Stored profile",
@@ -265,7 +287,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "score_leads",
     {
       title: "Score leads with AI",
@@ -288,7 +310,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "export_leads",
     {
       title: "Export leads",
@@ -307,7 +329,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       }),
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const r = await rt.exportLeads({
         projectId,
         format: "sheet",
@@ -325,7 +347,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "suppress",
     {
       title: "Suppress a person",
@@ -344,7 +366,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "set_lead_status",
     {
       title: "Set a lead's status",
@@ -361,7 +383,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       }),
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const updated = await rt.scrapers.setLeadStatus({
         projectId,
         username: a.username,
@@ -380,7 +402,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "update_project",
     {
       title: "Project settings",
@@ -402,7 +424,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       }),
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const p = await rt.scrapers.updateProject(projectId, {
         autoExport: a.auto_export,
         aiCriteria: a.ai_criteria,
@@ -415,7 +437,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "watch_competitor",
     {
       title: "Watch a competitor",
@@ -430,7 +452,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       }),
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const m = await rt.scrapers.createMonitor({
         projectId,
         source: parseSource(a.source),
@@ -441,7 +463,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "lead_detail",
     {
       title: "A lead with its history",
@@ -452,12 +474,17 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       annotations: { readOnlyHint: true },
     },
     guard(async (a) => {
-      const d = await rt.scrapers.leadDetail(await projectIdFor(rt, a.project), a.username);
-      return d ? json(d) : fail(`@${a.username} is not a lead in this project`);
+      const d = await rt.scrapers.leadDetail(await projectFor(rt, a.project), a.username);
+      if (!d) return fail(`@${a.username} is not a lead in this project`);
+      // Same-username accounts the owner has not answered yet (unconfirmed: not the same person by itself).
+      const possible = (await rt.scrapers.sameUsernameCandidates(a.username)).filter(
+        (c) => c.status === "possible",
+      );
+      return json({ ...d, possible_accounts: possible });
     }),
   );
 
-  server.registerTool(
+  tool(
     "add_lead_note",
     {
       title: "Add a note to a lead",
@@ -471,7 +498,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     },
     guard(async (a) => {
       const ok = await rt.scrapers.addLeadNote({
-        projectId: await projectIdFor(rt, a.project),
+        projectId: await projectFor(rt, a.project),
         username: a.username,
         text: a.text,
       });
@@ -479,7 +506,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "bulk_update_leads",
     {
       title: "Change many leads",
@@ -494,7 +521,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     },
     guard(async (a) => {
       const n = await rt.scrapers.bulkUpdateLeads({
-        projectId: await projectIdFor(rt, a.project),
+        projectId: await projectFor(rt, a.project),
         usernames: a.usernames,
         ...(a.status ? { status: a.status } : {}),
         ...(a.follow_up_at !== undefined
@@ -505,7 +532,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "analyze_competitor",
     {
       title: "Analyse a competitor",
@@ -519,7 +546,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       }),
     },
     guard(async (a) => {
-      const projectId = a.project ? await projectIdFor(rt, a.project) : undefined;
+      const projectId = a.project ? await projectFor(rt, a.project) : undefined;
       return json(
         await rt.scrapers.analyzeCompetitor({
           username: a.username,
@@ -529,7 +556,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "set_deal",
     {
       title: "Record a closed deal",
@@ -544,7 +571,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     },
     guard(async (a) => {
       const ok = await rt.scrapers.setDeal({
-        projectId: await projectIdFor(rt, a.project),
+        projectId: await projectFor(rt, a.project),
         username: a.username,
         value: a.value,
       });
@@ -552,7 +579,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "similar_leads",
     {
       title: "Find look-alikes",
@@ -569,7 +596,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     guard(async (a) =>
       json({
         similar: await rt.scrapers.similarLeads(
-          await projectIdFor(rt, a.project),
+          await projectFor(rt, a.project),
           a.username,
           a.limit,
         ),
@@ -577,7 +604,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     ),
   );
 
-  server.registerTool(
+  tool(
     "build_personas",
     {
       title: "Find audience segments",
@@ -592,11 +619,11 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
         return fail(
           "This server has no ANTHROPIC_API_KEY. Read list_leads and segment them yourself.",
         );
-      return json(await rt.scrapers.buildPersonas(await projectIdFor(rt, a.project)));
+      return json(await rt.scrapers.buildPersonas(await projectFor(rt, a.project)));
     }),
   );
 
-  server.registerTool(
+  tool(
     "search_places",
     {
       title: "Find businesses on Google Maps",
@@ -614,7 +641,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     guard(async (a) =>
       json(
         await rt.scrapers.searchPlaces({
-          projectId: await projectIdFor(rt, a.project),
+          projectId: await projectFor(rt, a.project),
           query: a.query,
           location: a.location,
           limit: a.limit,
@@ -623,7 +650,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     ),
   );
 
-  server.registerTool(
+  tool(
     "list_places",
     {
       title: "Businesses found",
@@ -637,12 +664,12 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     },
     guard(async (a) =>
       json({
-        places: await rt.scrapers.listPlaces(await projectIdFor(rt, a.project), { limit: a.limit }),
+        places: await rt.scrapers.listPlaces(await projectFor(rt, a.project), { limit: a.limit }),
       }),
     ),
   );
 
-  server.registerTool(
+  tool(
     "analyze_places",
     {
       title: "Read businesses' websites",
@@ -650,12 +677,10 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
         "Read up to 20 businesses' websites (not read yet) for their Instagram account and emails.",
       inputSchema: z.object({ project: z.string() }),
     },
-    guard(async (a) =>
-      json(await rt.scrapers.analyzePlaces(await projectIdFor(rt, a.project), 20)),
-    ),
+    guard(async (a) => json(await rt.scrapers.analyzePlaces(await projectFor(rt, a.project), 20))),
   );
 
-  server.registerTool(
+  tool(
     "places_to_leads",
     {
       title: "Turn businesses into leads",
@@ -664,13 +689,13 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       inputSchema: z.object({ project: z.string() }),
     },
     guard(async (a) => {
-      const r = await rt.scrapers.placesToLeads(await projectIdFor(rt, a.project));
+      const r = await rt.scrapers.placesToLeads(await projectFor(rt, a.project));
       if (r.jobId) opts.onJobStarted?.(r.jobId);
       return json(r);
     }),
   );
 
-  server.registerTool(
+  tool(
     "watch_site",
     {
       title: "Watch a competitor's page",
@@ -704,7 +729,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "broker_summary",
     {
       title: "What the broker reported",
@@ -723,7 +748,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     ),
   );
 
-  server.registerTool(
+  tool(
     "partners",
     {
       title: "Partner network",
@@ -757,7 +782,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "recruit_candidates",
     {
       title: "Who to invite as a partner",
@@ -772,12 +797,12 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     },
     guard(async (a) =>
       json({
-        candidates: await rt.scrapers.recruitCandidates(await projectIdFor(rt, a.project), a.limit),
+        candidates: await rt.scrapers.recruitCandidates(await projectFor(rt, a.project), a.limit),
       }),
     ),
   );
 
-  server.registerTool(
+  tool(
     "own_posts",
     {
       title: "The owner's own posts",
@@ -788,7 +813,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       inputSchema: z.object({ project: z.string(), sync: z.boolean().default(false) }),
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const synced = a.sync ? await rt.scrapers.syncOwnAccount(projectId) : null;
       return json({
         connected: rt.scrapers.ownAccountAvailable,
@@ -799,7 +824,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "inbox",
     {
       title: "Direct messages",
@@ -820,7 +845,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "send_dm",
     {
       title: "Send a reply to a direct message",
@@ -828,12 +853,13 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
         "Sends a reply in an existing conversation. Only call this when the owner has explicitly asked to send this " +
         "exact text. Meta allows it within 24 hours of the person's last message; texts promising profits or no risk are refused.",
       inputSchema: z.object({ thread: z.string(), text: z.string().min(1).max(1000) }),
-      annotations: { destructiveHint: false, openWorldHint: true },
+      // A sent message cannot be taken back.
+      annotations: { destructiveHint: true, openWorldHint: true },
     },
     guard(async (a) => json({ sent: await rt.scrapers.sendReply(a.thread, a.text) })),
   );
 
-  server.registerTool(
+  tool(
     "content_plan",
     {
       title: "Weekly content plan",
@@ -843,7 +869,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       inputSchema: z.object({ project: z.string(), new: z.boolean().default(true) }),
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       return json({
         plan: a.new
           ? await rt.scrapers.contentPlan(projectId)
@@ -852,7 +878,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "market_index",
     {
       title: "Market index",
@@ -865,7 +891,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     guard(async () => json(await rt.scrapers.marketIndex())),
   );
 
-  server.registerTool(
+  tool(
     "spir_engine",
     {
       title: "Spir engine status and runs",
@@ -890,7 +916,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "spir_engine_start",
     {
       title: "Start a Spir engine run",
@@ -912,7 +938,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     guard(async (a) => {
       const run = await rt.scrapers.createEngineRun({
         name: a.name,
-        projectId: await projectIdFor(rt, a.project),
+        projectId: await projectFor(rt, a.project),
         seeds: a.seeds,
         ...(a.keywords ? { keywords: a.keywords } : {}),
         maxDepth: a.depth,
@@ -923,7 +949,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "train_model",
     {
       title: "Train the project's own model",
@@ -934,13 +960,13 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       inputSchema: z.object({ project: z.string() }),
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const trained = await rt.scrapers.trainProjectModel(projectId);
       return json({ trained, evaluation: await rt.scrapers.evaluateScoring(projectId) });
     }),
   );
 
-  server.registerTool(
+  tool(
     "budget_plan",
     {
       title: "Plan the collection budget",
@@ -955,7 +981,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       }),
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const usage = await rt.apifyUsage().catch(() => null);
       const budget = a.budget_usd ?? (usage ? Math.max(0, usage.allowedUsd - usage.usedUsd) : 5);
       const plan = await rt.scrapers.budgetPlan(projectId, budget);
@@ -964,7 +990,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "suggest_sources",
     {
       title: "Find new sources from customers' follows",
@@ -974,7 +1000,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       inputSchema: z.object({ project: z.string(), dry_run: z.boolean().default(true) }),
     },
     guard(async (a) => {
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       if (a.dry_run)
         return json({
           estimatedCostUsd: rt.scrapers.suggestCost(),
@@ -984,7 +1010,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "weekly_plan",
     {
       title: "The weekly plan",
@@ -1001,7 +1027,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     },
     guard(async (a) => {
       if (a.approve_id) return json(await rt.scrapers.approvePlan(a.approve_id));
-      const projectId = await projectIdFor(rt, a.project);
+      const projectId = await projectFor(rt, a.project);
       const usage = await rt.apifyUsage().catch(() => null);
       return json(
         await rt.scrapers.weeklyPlan(
@@ -1012,7 +1038,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "check_message",
     {
       title: "Check a message for financial-promotion red flags",
@@ -1026,7 +1052,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     guard(async (a) => json(checkMessage(a.text))),
   );
 
-  server.registerTool(
+  tool(
     "read_page",
     {
       title: "Read a web page",
@@ -1040,7 +1066,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     guard(async (a) => json(await rt.readPage(a.url))),
   );
 
-  server.registerTool(
+  tool(
     "store_tools",
     {
       title: "List the store's tools",
@@ -1066,7 +1092,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     ),
   );
 
-  server.registerTool(
+  tool(
     "run_store_tool",
     {
       title: "Run a store tool (ads, YouTube or TikTok comments)",
@@ -1095,7 +1121,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "rae_relay_capture",
     {
       title: "Turn a website into an API client (on the owner's computer)",
@@ -1125,7 +1151,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     ),
   );
 
-  server.registerTool(
+  tool(
     "rae_relay_engineer",
     {
       title: "Improve a generated API client from its saved capture",
@@ -1142,7 +1168,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     guard(async (a) => json(await rt.scrapers.raeRelayEngineer(a))),
   );
 
-  server.registerTool(
+  tool(
     "rae_relay_result",
     {
       title: "Result of a reverse-api-engineer run",
@@ -1161,7 +1187,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     ),
   );
 
-  server.registerTool(
+  tool(
     "deep_contacts",
     {
       title: "Search deeper for leads' email and phone",
@@ -1185,13 +1211,13 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
           ...(a.job_id ? { jobId: a.job_id } : {}),
           limit: a.limit,
           reread: a.reread,
-          budgetMs: 200_000,
+          budgetMs,
         }),
       ),
     ),
   );
 
-  server.registerTool(
+  tool(
     "add_account",
     {
       title: "Add a lead's account on another platform",
@@ -1214,26 +1240,46 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "link_accounts",
     {
       title: "Link leads' other platforms",
       description:
         "Scan the bios and links of a project's leads for their accounts on other platforms (no network), link them, " +
-        "and read up to `read` of them through the official connectors. New leads are linked automatically.",
+        "and read up to `read` of them through the official connectors. New leads are linked automatically. " +
+        "same_username=true instead looks for the same username on Telegram, TikTok, YouTube, Threads and Snapchat " +
+        "(one lead with `username`, or the project's 20 best leads): a page that links back to the lead's Instagram is " +
+        "linked; the rest come back as possible_accounts in lead_detail. Same username is not the same person: tell the " +
+        "owner, and link one with add_account only after they confirm.",
       inputSchema: z.object({
         project: z.string(),
         read: z.number().int().min(0).max(200).default(30),
+        same_username: z.boolean().default(false),
+        username: z.string().optional().describe("One lead, for same_username"),
       }),
     },
-    guard(async (a) =>
-      json(
-        await rt.scrapers.linkProjectAccounts(await projectIdFor(rt, a.project), { read: a.read }),
-      ),
-    ),
+    guard(async (a) => {
+      if (a.same_username) {
+        const r = a.username
+          ? await rt.scrapers.findSameUsername(a.username, { force: true })
+          : await rt.scrapers.findSameUsernameForProject(await projectFor(rt, a.project), {
+              limit: 20,
+            });
+        if (!r.ok)
+          return fail(
+            r.reason === "disabled"
+              ? "The same-username check is off (USERNAME_PROBE=off)"
+              : `@${a.username} is not a collected account`,
+          );
+        return json(r);
+      }
+      return json(
+        await rt.scrapers.linkProjectAccounts(await projectFor(rt, a.project), { read: a.read }),
+      );
+    }),
   );
 
-  server.registerTool(
+  tool(
     "source_performance",
     {
       title: "Revenue by source",
@@ -1256,14 +1302,14 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     },
     guard(async (a) =>
       json(
-        await rt.scrapers.sourcePerformance(await projectIdFor(rt, a.project), {
+        await rt.scrapers.sourcePerformance(await projectFor(rt, a.project), {
           ...(a.days ? { since: new Date(Date.now() - a.days * 86_400_000) } : {}),
         }),
       ),
     ),
   );
 
-  server.registerTool(
+  tool(
     "list_monitors",
     {
       title: "Competitor monitors",
@@ -1272,7 +1318,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
       annotations: { readOnlyHint: true },
     },
     guard(async (a) => {
-      const projectId = a.project ? await projectIdFor(rt, a.project) : undefined;
+      const projectId = a.project ? await projectFor(rt, a.project) : undefined;
       return json({ monitors: await rt.scrapers.listMonitors(projectId) });
     }),
   );
@@ -1297,7 +1343,7 @@ export function buildMcpServer(rt: Runtime, opts: McpOptions = {}): McpServer {
     new ResourceTemplate("leads://{project}/latest", { list: undefined }),
     { title: "Latest leads of a project", mimeType: "application/json" },
     async (uri, vars) => {
-      const projectId = await projectIdFor(rt, decodeURIComponent(String(vars.project)));
+      const projectId = await projectFor(rt, decodeURIComponent(String(vars.project)));
       const leads = await rt.scrapers.listLeads({ projectId, limit: 100 });
       return {
         contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(leads) }],

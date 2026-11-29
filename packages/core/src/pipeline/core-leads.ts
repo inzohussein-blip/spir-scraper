@@ -238,7 +238,7 @@ export function createLeadStore(deps: ScrapersDeps, prev: Store) {
   async function linkAccounts(
     personId: string,
     refs: AccountRef[],
-    source: "bio_link" | "manual" | "website",
+    source: "bio_link" | "manual" | "website" | "username_match",
   ) {
     const own = refs.filter((r) => !(r.platform === "instagram"));
     if (own.length === 0) return [];

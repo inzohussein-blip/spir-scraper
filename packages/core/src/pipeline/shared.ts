@@ -11,6 +11,7 @@ import type {
   OwnAccount,
   PlacesSearch,
   Source,
+  UsernameProbe,
 } from "../types.js";
 import type { ProviderRouter } from "./router.js";
 
@@ -179,6 +180,8 @@ export interface ScrapersDeps {
   own?: OwnAccount;
   /** Who an account follows (Apify), for finding new sources from the best customers. */
   following?: FollowingSource;
+  /** Looks for the lead's username on other platforms (Sherlock-style). */
+  usernameProbe?: UsernameProbe;
   /** Reads one public web page (for watching competitor sites). */
   readPage?: (url: string) => Promise<{ title: string | null; text: string }>;
   /** Services the «المتجر» tools run on (Apify Actors, YouTube API). */
