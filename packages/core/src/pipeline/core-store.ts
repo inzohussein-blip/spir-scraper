@@ -29,11 +29,14 @@ export function createStore(deps: ScrapersDeps) {
 
   // ---- small shared stores (serverless-safe) ----
   async function getValue<T>(key: string): Promise<T | null> {
+    // Read as text and parse here: drizzle's jsonb mapping parses a string a
+    // second time on drivers that already decoded it (PGlite), which turned a
+    // stored "214348277e63" into the number 2.14e71.
     const [row] = await db
-      .select({ value: ephemeral.value })
+      .select({ value: sql<string | null>`${ephemeral.value}::text` })
       .from(ephemeral)
       .where(and(eq(ephemeral.key, key), sql`${ephemeral.expiresAt} > now()`));
-    return (row?.value as T | undefined) ?? null;
+    return row?.value == null ? null : (JSON.parse(row.value) as T);
   }
 
   async function setValue(key: string, value: unknown, ttlMs: number) {

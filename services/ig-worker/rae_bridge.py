@@ -614,14 +614,38 @@ def open_relay(keys: dict, sealed: str):
 class Relay:
     """Waits on the ntfy topic for sealed requests and runs them on this computer."""
 
-    def __init__(self, bridge: Bridge, secret: str, platform: str, ntfy: str = DEFAULT_NTFY):
+    def __init__(
+        self,
+        bridge: Bridge,
+        secret: str,
+        platform: str,
+        ntfy: str = DEFAULT_NTFY,
+        hours: float = 8,
+    ):
         self.bridge = bridge
+        # The relay lets claude.ai start runs on this computer, so it switches
+        # itself off after `hours` (0 keeps it on until the bridge stops).
+        self.until = time.time() + hours * 3600 if hours > 0 else None
         self.keys = relay_keys(secret)
         self.platform = platform.rstrip("/")
         self.ntfy = ntfy.rstrip("/")
         self.seen_path = HOME / "relay-seen.json"
         self.seen: list[str] = _read_json(self.seen_path, [])
-        self.state = {"enabled": True, "connected": False, "last": None, "error": None}
+        self.state = {
+            "enabled": True,
+            "connected": False,
+            "last": None,
+            "error": None,
+            "until": time.strftime("%Y-%m-%d %H:%M", time.localtime(self.until))
+            if self.until
+            else None,
+        }
+
+    def expired(self) -> bool:
+        if self.until is None or time.time() < self.until:
+            return False
+        self.state.update(enabled=False, connected=False, error="انتهت مدة الربط مع claude.ai")
+        return True
 
     def report(self, message: dict) -> bool:
         body = json.dumps({"sealed": seal_relay(self.keys, message)}).encode()
@@ -650,6 +674,8 @@ class Relay:
         return True
 
     def handle(self, text: str) -> None:
+        if self.expired():
+            return
         msg = open_relay(self.keys, text)
         if not isinstance(msg, dict) or msg.get("v") != 1 or not msg.get("id"):
             return  # not ours, or altered
@@ -699,7 +725,7 @@ class Relay:
     def listen(self) -> None:
         delay = 5
         since = str(int(time.time()) - RELAY_MAX_AGE)
-        while True:
+        while not self.expired():
             try:
                 url = f"{self.ntfy}/{self.keys['topic']}/json?since={since}"
                 with urlopen(
@@ -711,6 +737,8 @@ class Relay:
                         event = json.loads(line or b"{}")
                         if event.get("id"):
                             since = event["id"]
+                        if self.expired():
+                            return
                         if event.get("event") == "message" and event.get("message"):
                             self.handle(event["message"])
             except Exception as err:  # noqa: BLE001 - reconnect with a growing pause
@@ -902,7 +930,9 @@ def serve(args) -> None:
     bridge = Bridge(Rae(args.rae))
     if args.relay:
         try:
-            bridge.relay = Relay(bridge, args.relay, args.platform or origins[0], args.ntfy)
+            bridge.relay = Relay(
+                bridge, args.relay, args.platform or origins[0], args.ntfy, args.relay_hours
+            )
             bridge.relay.start()
         except BridgeError as err:
             # A wrong secret disables the claude.ai relay only; the window keeps working.
@@ -915,6 +945,8 @@ def serve(args) -> None:
     print(f"pairing token (paste it in the window): {token}")
     if bridge.relay:
         print(f"claude.ai relay: waiting on {args.ntfy} (sealed; the platform is never polled)")
+        if bridge.relay.until:
+            print(f"claude.ai relay switches off at {bridge.relay.state['until']}")
     sys.stdout.flush()
     with contextlib.suppress(KeyboardInterrupt):
         server.serve_forever()
@@ -1099,6 +1131,12 @@ def main(argv: list[str] | None = None) -> None:
         "--platform", help="the platform's address for relay reports (default: --origin)"
     )
     parser.add_argument("--ntfy", default=os.environ.get("RAE_NTFY_URL", DEFAULT_NTFY))
+    parser.add_argument(
+        "--relay-hours",
+        type=float,
+        default=float(os.environ.get("RAE_RELAY_HOURS", "8")),
+        help="switch the claude.ai relay off after this many hours (0 = never; default 8)",
+    )
     args = parser.parse_args(argv)
     if args.mode == "mcp":
         mcp(args)
