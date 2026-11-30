@@ -19,11 +19,11 @@
     "csv-parse": "7.0.3",
     "drizzle-orm": "0.45.4",
     "libphonenumber-js": "1.13.17",
-    "pg-boss": "12.39.0",
+    "pg-boss": "12.40.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.5.17",
+    "@electric-sql/pglite": "0.6.0",
     "@vitest/coverage-v8": "5.1.1",
     "vitest": "5.1.1",
     "postgres": "4.1.1"
