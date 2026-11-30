@@ -28,7 +28,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "tailwindcss": "4.3.5",
-    "vitest": "5.1.1",
+    "vitest": "5.1.2",
     "playwright": "1.65.1"
   }
 }

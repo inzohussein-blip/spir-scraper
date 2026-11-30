@@ -13,10 +13,10 @@
     "@anthropic-ai/sdk": "1.12.0"
   },
   "devDependencies": {
-    "@types/chrome": "0.3.7",
+    "@types/chrome": "0.3.8",
     "esbuild": "0.28.2",
     "playwright": "1.65.1",
-    "vitest": "5.1.1",
+    "vitest": "5.1.2",
     "fflate": "0.8.3"
   }
 }
