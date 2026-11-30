@@ -30,7 +30,7 @@
     "web-push": "4.0.0"
   },
   "devDependencies": {
-    "vitest": "5.1.1",
+    "vitest": "5.1.2",
     "exceljs": "4.4.0"
   }
 }
