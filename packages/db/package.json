@@ -19,10 +19,10 @@
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",
-    "postgres": "4.1.1"
+    "postgres": "4.2.0"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.5.17",
+    "@electric-sql/pglite": "0.6.1",
     "drizzle-kit": "0.31.11",
     "tsx": "4.23.15",
     "vitest": "5.1.1"
