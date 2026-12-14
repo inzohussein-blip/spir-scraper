@@ -15,7 +15,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/server": "2.5.0",
     "@scrapers/core": "workspace:*",
     "@scrapers/runtime": "workspace:*",
     "zod": "4.6.7"
