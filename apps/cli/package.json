@@ -19,7 +19,7 @@
     "picocolors": "1.1.1",
     "@scrapers/runtime": "workspace:*",
     "@scrapers/mcp": "workspace:*",
-    "@modelcontextprotocol/server": "2.4.0"
+    "@modelcontextprotocol/server": "2.5.0"
   },
   "devDependencies": {
     "exceljs": "4.4.0",
