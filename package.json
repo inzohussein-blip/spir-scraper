@@ -17,9 +17,9 @@
     "scrapers": "node apps/cli/dist/bin.js"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.8",
+    "@biomejs/biome": "2.6.10",
     "@types/node": "^24",
-    "turbo": "2.11.13",
+    "turbo": "2.11.14",
     "typescript": "7.0.2"
   }
 }
